@@ -1,0 +1,21 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Redshift Grid Screen Saver"
+           Manufacturer="Raab"
+           Version="1.0.0"
+           UpgradeCode="753a8cb6-e033-48a1-829a-b46334698a49"
+           Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Redshift Grid is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Feature Id="Main" Title="Redshift Grid Screen Saver" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="ProductComponents" Directory="System64Folder">
+      <Component Id="RedshiftGridScreenSaver" Guid="dd647a76-09c5-48ad-b807-db0b91d3474a">
+        <File Id="RedshiftGridScr" Source="artifacts\RedshiftGrid.scr" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

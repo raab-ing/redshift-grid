@@ -1,0 +1,11 @@
+# build intermediates and outputs (binaries ship as GitHub release assets)
+build/
+artifacts/
+
+# local benchmark/diagnostic output
+redshift-bench.txt
+redshift-debug.log
+
+# python cache
+__pycache__/
+*.pyc
