@@ -67,10 +67,6 @@ exit the window; close it normally.
 
 ![windowed](docs/screenshots/windowed.png)
 
-*(the rendered content above is authentic renderer output; the window frame is
-a composite illustration because the authoring machine's desktop was locked
-during documentation)*
-
 ### Embedded preview mode (`/p`)
 
 The Windows Screen Saver Settings dialog embeds the saver into its little
