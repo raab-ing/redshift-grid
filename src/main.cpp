@@ -25,8 +25,9 @@ static const char* kShaderSource = R"(cbuffer FrameData : register(b0)
 {
     float2 resolution;
     float timeValue;
-    float detailScale;
-    float4 reserved;
+    float backingScale;
+    float4 artInfo;
+    float4 atlasInfo;
 };
 
 Texture2D artTexture : register(t0);
@@ -50,34 +51,34 @@ VSOutput VSMain(uint vertexId : SV_VertexID)
     return output;
 }
 
+float hash12(float2 p)
+{
+    float3 p3 = frac(float3(p.xyx) * 0.1031f);
+    p3 += dot(p3, p3.yzx + 33.33f);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
 float4 PSMain(VSOutput input) : SV_TARGET
 {
     float2 uv = input.uv;
     float2 frag = uv * resolution;
+    float2 logical = frag / max(backingScale, 0.01);
     float aspect = resolution.x / max(resolution.y, 1.0);
-    float t = timeValue;
 
-    float3 crimson = float3(1.0, 0.012, 0.105);
-    float3 magenta = float3(0.82, 0.018, 0.33);
-    float3 driedBlood = float3(0.16, 0.008, 0.027);
+    // near-black page background
+    float3 col = float3(0.004, 0.002, 0.006);
 
-    float leftMass = 1.0 - smoothstep(0.05, 0.92, uv.x);
-    float lowMass = 1.0 - smoothstep(0.05, 0.80, uv.y);
-    float verticalHaze = 0.35 + 0.65 * (1.0 - uv.y);
-    float3 col = float3(0.0035, 0.002, 0.0055);
-    col += driedBlood * leftMass * verticalHaze * 0.30;
-    col += magenta * lowMass * leftMass * 0.045;
-
-    float panelStart = aspect >= 1.15 ? 0.30 : 0.0;
+    // artwork panel: right-anchored, 66% width, object-fit cover at 60% 30%
+    float panelStart = aspect >= 1.15 ? 0.34 : 0.0;
     float panelWidth = resolution.x * (1.0 - panelStart);
     float panelHeight = resolution.y;
     float2 panelUv = float2((uv.x - panelStart) / max(1.0 - panelStart, 0.001), uv.y);
 
-    float texW = max(reserved.x, 1.0);
-    float texH = max(reserved.y, 1.0);
+    float texW = max(artInfo.x, 1.0);
+    float texH = max(artInfo.y, 1.0);
     float coverScale = max(panelWidth / texW, panelHeight / texH);
     float2 visible = float2(panelWidth / (texW * coverScale), panelHeight / (texH * coverScale));
-    float2 objectPosition = reserved.zw;
+    float2 objectPosition = artInfo.zw;
     float2 imageOrigin = objectPosition * (1.0 - visible);
     float2 artUv = imageOrigin + panelUv * visible;
     float inPanel = step(panelStart, uv.x);
@@ -85,32 +86,58 @@ float4 PSMain(VSOutput input) : SV_TARGET
     if (inPanel > 0.5)
         art = artTexture.Sample(artSampler, artUv).rgb;
 
-    float sideMask = saturate(panelUv.x / 0.46);
-    sideMask = sideMask * sideMask * (3.0 - 2.0 * sideMask);
-    float artAlpha = sideMask * inPanel;
-    col = lerp(col, art, artAlpha);
+    // source mask: transparent at panel left, 35% at 16%, opaque from 46%
+    float maskX = saturate(panelUv.x);
+    float artAlpha;
+    if (maskX < 0.16)
+        artAlpha = (maskX / 0.16) * 0.35;
+    else if (maskX < 0.46)
+        artAlpha = 0.35 + ((maskX - 0.16) / 0.30) * 0.65;
+    else
+        artAlpha = 1.0;
+    artAlpha *= inPanel;
 
-    float redEnergy = saturate(art.r - max(art.g, art.b) * 0.70) * artAlpha;
-    col += crimson * redEnergy * 0.040;
+    // mix-blend-mode: lighten, composited at the mask alpha
+    float3 lightened = max(col, art);
+    col = lerp(col, lightened, artAlpha);
 
-    float cellStep = 11.0 * max(detailScale, 0.01);
+    // glyph field: 11 logical px cells, indices precomputed per frame on CPU
+    float cellStep = 11.0 * max(backingScale, 0.01);
     float2 cell = floor(frag / cellStep);
     float2 local = frac(frag / cellStep);
     float2 indexUv = (cell + 0.5) / float2(1024.0, 256.0);
     float glyphIndex = glyphIndexTexture.Sample(glyphSampler, indexUv).r * 15.0;
     float glyphSlot = floor(glyphIndex + 0.5);
-    float2 atlasTexel = float2(glyphSlot * 22.0 + 0.5 + local.x * 21.0, 0.5 + local.y * 21.0);
-    float2 atlasUv = atlasTexel / float2(352.0, 22.0);
+    float atlasCell = max(atlasInfo.x, 1.0);
+    float2 atlasTexel = float2((glyphSlot + local.x) * atlasCell, local.y * atlasCell);
+    float2 atlasUv = (atlasTexel + 0.5) / float2(max(atlasInfo.y, 1.0), max(atlasInfo.z, 1.0));
     float glyph = glyphTexture.Sample(artSampler, atlasUv).r;
+
+    // horizontal field alpha: 42% at left edge, 50% at 38%, 95% from 72%
+    float fx = saturate(uv.x);
+    float fieldAlpha;
+    if (fx < 0.38)
+        fieldAlpha = 0.42 + (fx / 0.38) * 0.08;
+    else if (fx < 0.72)
+        fieldAlpha = 0.50 + ((fx - 0.38) / 0.34) * 0.45;
+    else
+        fieldAlpha = 0.95;
     float3 glyphColor = float3(0.212, 0.212, 0.212);
-    col = lerp(col, glyphColor, glyph * 0.82);
+    col = lerp(col, glyphColor, glyph * fieldAlpha);
 
-    uint scanY = (uint)floor(frag.y);
-    float scanline = (scanY % 3u) == 0u ? 0.82 : 1.0;
-    col *= scanline;
+    // scanlines: 1 logical px black lines at 24% alpha every 3 logical px
+    float scanPhase = fmod(floor(logical.y), 3.0);
+    if (scanPhase < 1.0)
+        col *= 0.76;
 
-    float vignette = 1.0 - smoothstep(0.30, 1.02, length((uv - 0.5) * float2(aspect, 1.0)));
-    col *= 0.42 + vignette * 0.72;
+    // static fractal-style grain, overlay blend at 14% opacity
+    float n = hash12(floor(logical) + 0.5);
+    float3 nn = float3(n, n, n);
+    float3 overlayed;
+    overlayed.r = col.r < 0.5 ? 2.0 * col.r * n : 1.0 - 2.0 * (1.0 - col.r) * (1.0 - n);
+    overlayed.g = col.g < 0.5 ? 2.0 * col.g * n : 1.0 - 2.0 * (1.0 - col.g) * (1.0 - n);
+    overlayed.b = col.b < 0.5 ? 2.0 * col.b * n : 1.0 - 2.0 * (1.0 - col.b) * (1.0 - n);
+    col = lerp(col, overlayed, 0.14);
 
     return float4(saturate(col), 1.0);
 }
@@ -131,6 +158,7 @@ static inline float FastSin(float x)
 }
 
 
+static double g_startPhase = -1.0;
 static FILE* g_debugLog = nullptr;
 
 static void DebugLog(const char* fmt, ...)
@@ -160,6 +188,7 @@ struct FrameCB
     float time;
     float detailScale;
     float reserved[4];
+    float atlasInfo[4];
 };
 
 struct Renderer
@@ -187,8 +216,17 @@ struct Renderer
     UINT width = 0;
     UINT height = 0;
     HRESULT lastResizeResult = S_OK;
-    float glyphTimeOffset = 20.0f;
-    float lastGlyphUpdateTime = -1.0f;
+    float dpiScale = 1.0f;
+    float backingScale = 1.0f;
+    float backingScaleCap = 2.0f;
+    int atlasCellPx = 0;
+    float atlasTexWidth = 1.0f;
+    float atlasTexHeight = 1.0f;
+    float animTime = 20.0f;
+    float lastFrameTime = -1.0f;
+    int adaptFrames = 0;
+    float adaptClock = 0.0f;
+    float lastAdaptTime = -1.0f;
 
     bool Initialize(HWND window);
     bool CreateDeviceAndSwapChain(D3D_DRIVER_TYPE driverType, DXGI_SWAP_CHAIN_DESC& desc);
@@ -196,6 +234,7 @@ struct Renderer
     bool CreateTextureFromResource(int resourceId, ID3D11ShaderResourceView** resourceView, float* outWidth, float* outHeight, bool alphaOnly = false);
     bool CreateArtTexture();
     bool CreateGlyphIndexTexture();
+    bool RasterizeGlyphAtlas();
     void UpdateGlyphIndexTexture(float elapsedSeconds);
     void Shutdown();
     void Resize(UINT newWidth, UINT newHeight);
@@ -395,8 +434,7 @@ bool Renderer::CreateArtTexture()
 {
     if (!CreateTextureFromResource(101, &artView, &artWidth, &artHeight))
         return false;
-    if (!CreateTextureFromResource(102, &glyphView, &glyphWidth, &glyphHeight, true))
-        return false;
+
 
     D3D11_SAMPLER_DESC samplerDesc = {};
     samplerDesc.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
@@ -412,6 +450,118 @@ bool Renderer::CreateArtTexture()
     samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
     samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
     return SUCCEEDED(device->CreateSamplerState(&samplerDesc, &glyphSampler));
+}
+
+bool Renderer::RasterizeGlyphAtlas()
+{
+    // letters are vector-rasterized at the exact backing-resolution cell size:
+    // they are text, never pre-scaled bitmaps
+    const int cellPx = std::max(4, static_cast<int>(std::lroundf(11.0f * backingScale)));
+    if (cellPx == atlasCellPx && glyphView)
+        return true;
+
+    HRSRC fontRes = FindResourceW(nullptr, MAKEINTRESOURCEW(103), RT_RCDATA);
+    if (!fontRes)
+        return false;
+    HGLOBAL fontMem = LoadResource(nullptr, fontRes);
+    if (!fontMem)
+        return false;
+    void* fontData = LockResource(fontMem);
+    DWORD fontSize = SizeofResource(nullptr, fontRes);
+    if (!fontData || !fontSize)
+        return false;
+    DWORD fontCount = 0;
+    HANDLE fontHandle = AddFontMemResourceEx(fontData, fontSize, nullptr, &fontCount);
+    if (!fontHandle)
+        return false;
+
+    const int atlasW = cellPx * 16;
+    const int atlasH = cellPx;
+
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = atlasW;
+    bmi.bmiHeader.biHeight = -atlasH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP dib = dc ? CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+    if (!dib)
+    {
+        if (dc)
+            DeleteDC(dc);
+        RemoveFontMemResourceEx(fontHandle);
+        return false;
+    }
+    HGDIOBJ oldBmp = SelectObject(dc, dib);
+    RECT full = {0, 0, atlasW, atlasH};
+    HBRUSH black = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    FillRect(dc, &full, black);
+
+    const int fontHeight = std::max(4, static_cast<int>(std::lroundf(9.0f * backingScale)));
+    HFONT font = CreateFontW(-fontHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+        FF_MODERN | FIXED_PITCH | DEFAULT_PITCH, L"Geist Mono");
+    HGDIOBJ oldFont = font ? SelectObject(dc, font) : nullptr;
+    SetTextColor(dc, RGB(255, 255, 255));
+    SetBkMode(dc, TRANSPARENT);
+
+    static const wchar_t glyphs[17] = L",.~;r!*$/0&x<>)e";
+    for (int i = 0; i < 16; i++)
+    {
+        RECT cell = {i * cellPx, 0, (i + 1) * cellPx, cellPx};
+        wchar_t ch[2] = {glyphs[i], 0};
+        DrawTextW(dc, ch, 1, &cell, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+
+    std::vector<unsigned char> pixels(static_cast<size_t>(atlasW) * atlasH, 0);
+    const unsigned char* src = static_cast<const unsigned char*>(bits);
+    for (int y = 0; y < atlasH; y++)
+        for (int x = 0; x < atlasW; x++)
+            pixels[static_cast<size_t>(y) * atlasW + x] = src[(static_cast<size_t>(y) * atlasW + x) * 4];
+
+    if (oldFont)
+        SelectObject(dc, oldFont);
+    if (font)
+        DeleteObject(font);
+    SelectObject(dc, oldBmp);
+    DeleteObject(dib);
+    DeleteDC(dc);
+    RemoveFontMemResourceEx(fontHandle);
+
+    ReleaseCom(glyphView);
+    ID3D11Texture2D* atlasTexture = nullptr;
+    D3D11_TEXTURE2D_DESC textureDesc = {};
+    textureDesc.Width = static_cast<UINT>(atlasW);
+    textureDesc.Height = static_cast<UINT>(atlasH);
+    textureDesc.MipLevels = 1;
+    textureDesc.ArraySize = 1;
+    textureDesc.Format = DXGI_FORMAT_R8_UNORM;
+    textureDesc.SampleDesc.Count = 1;
+    textureDesc.Usage = D3D11_USAGE_IMMUTABLE;
+    textureDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA initial = {};
+    initial.pSysMem = pixels.data();
+    initial.SysMemPitch = static_cast<UINT>(atlasW);
+    if (FAILED(device->CreateTexture2D(&textureDesc, &initial, &atlasTexture)))
+        return false;
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc = {};
+    viewDesc.Format = textureDesc.Format;
+    viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    viewDesc.Texture2D.MipLevels = 1;
+    HRESULT hr = device->CreateShaderResourceView(atlasTexture, &viewDesc, &glyphView);
+    atlasTexture->Release();
+    if (FAILED(hr))
+        return false;
+
+    atlasCellPx = cellPx;
+    atlasTexWidth = static_cast<float>(atlasW);
+    atlasTexHeight = static_cast<float>(atlasH);
+    return true;
 }
 
 bool Renderer::CreateGlyphIndexTexture()
@@ -441,24 +591,35 @@ void Renderer::UpdateGlyphIndexTexture(float elapsedSeconds)
 {
     if (!glyphIndexTexture || !context)
         return;
-    if (lastGlyphUpdateTime >= 0.0f && elapsedSeconds - lastGlyphUpdateTime < 1.0f / 30.0f)
-        return;
-    lastGlyphUpdateTime = elapsedSeconds;
+
+    // source-page timing: m advances by wall-clock dt clamped to 50ms per frame,
+    // first frame steps 1/60s; the wave phase is fmod(m, 60) * 10
+    if (lastFrameTime < 0.0f)
+        animTime += elapsedSeconds > 1.0f / 60.0f ? elapsedSeconds : 1.0f / 60.0f;
+    else
+    {
+        float dt = elapsedSeconds - lastFrameTime;
+        if (dt < 0.0f)
+            dt = 0.0f;
+        if (dt > 0.05f)
+            dt = 0.05f;
+        animTime += dt;
+    }
+    lastFrameTime = elapsedSeconds;
 
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(context->Map(glyphIndexTexture, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
         return;
 
-    const float scale = renderScale > 0.01f ? renderScale : 1.0f;
-    const float sourceWidth = static_cast<float>(width) / scale;
-    const float sourceHeight = static_cast<float>(height) / scale;
-    const UINT gridWidth = std::min(1024u, static_cast<UINT>(std::ceil(sourceWidth / 11.0f)) + 1u);
-    const UINT gridHeight = std::min(256u, static_cast<UINT>(std::ceil(sourceHeight / 11.0f)) + 1u);
-    const float centerX = sourceWidth * 0.5f;
-    const float centerY = sourceHeight * 0.5f;
+    const float scale = std::max(backingScale, 0.01f);
+    const float logicalWidth = static_cast<float>(width) / scale;
+    const float logicalHeight = static_cast<float>(height) / scale;
+    const UINT gridWidth = std::min(1024u, static_cast<UINT>(std::ceil(logicalWidth / 11.0f)) + 1u);
+    const UINT gridHeight = std::min(256u, static_cast<UINT>(std::ceil(logicalHeight / 11.0f)) + 1u);
+    const float centerX = logicalWidth * 0.5f;
+    const float centerY = logicalHeight * 0.5f;
 
-    float phase = glyphTimeOffset + elapsedSeconds;
-    phase = std::fmod(phase, 1256.6370614359172f);
+    float phase = std::fmod(animTime, 60.0f) * 10.0f;
 
     constexpr float pi = 3.14159265358979323846f;
     for (UINT y = 0; y < gridHeight; y++)
@@ -500,7 +661,7 @@ bool Renderer::Initialize(HWND window)
     DXGI_SWAP_CHAIN_DESC desc = {};
     desc.BufferDesc.Width = width;
     desc.BufferDesc.Height = height;
-    desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.BufferDesc.RefreshRate.Numerator = 0;
     desc.BufferDesc.RefreshRate.Denominator = 0;
     desc.SampleDesc.Count = 1;
@@ -541,7 +702,27 @@ bool Renderer::Initialize(HWND window)
         DebugLog("CreateGlyphIndexTexture failed\n");
         return false;
     }
-    glyphTimeOffset = 8.0f + static_cast<float>(GetTickCount() % 30000) / 1000.0f;
+    if (!RasterizeGlyphAtlas())
+    {
+        DebugLog("RasterizeGlyphAtlas failed\n");
+        return false;
+    }
+    animTime = 8.0f + static_cast<float>(GetTickCount() % 30000) / 1000.0f;
+    if (g_startPhase >= 0.0)
+        animTime = static_cast<float>(g_startPhase);
+    lastFrameTime = -1.0f;
+    UINT windowDpi = GetDpiForWindow(window);
+    dpiScale = windowDpi > 0 ? static_cast<float>(windowDpi) / 96.0f : 1.0f;
+    backingScaleCap = dpiScale < 2.0f ? dpiScale : 2.0f;
+    if (backingScaleCap < 1.0f)
+        backingScaleCap = 1.0f;
+    backingScale = backingScaleCap;
+    // native backing: measured faster AND sharper in software rendering;
+    // downscaling only adds upscale-blit cost on top of fixed composition cost
+    renderScale = backingScale / dpiScale;
+    adaptFrames = 0;
+    lastAdaptTime = -1.0f;
+    DebugLog("dpi windowDpi=%u dpiScale=%.2f backing=%.2f renderScale=%.3f\n", windowDpi, dpiScale, backingScale, renderScale);
 
     ID3D11Texture2D* backBuffer = nullptr;
     HRESULT hr = swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
@@ -622,7 +803,7 @@ bool Renderer::Render(float elapsedSeconds)
     if (!targetView)
         return false;
 
-    RenderToTarget(targetView, width, height, elapsedSeconds);
+        RenderToTarget(targetView, width, height, elapsedSeconds);
 
     UINT syncInterval = targetFrameSeconds == 0.0 ? 0u : 1u;
     HRESULT hr = swapChain->Present(syncInterval, 0);
@@ -654,11 +835,15 @@ void Renderer::RenderToTarget(ID3D11RenderTargetView* rtv, UINT targetWidth, UIN
         frame->resolution[0] = static_cast<float>(targetWidth);
         frame->resolution[1] = static_cast<float>(targetHeight);
         frame->time = elapsedSeconds;
-        frame->detailScale = renderScale;
+        frame->detailScale = backingScale;
         frame->reserved[0] = artWidth;
         frame->reserved[1] = artHeight;
         frame->reserved[2] = 0.60f;
         frame->reserved[3] = 0.30f;
+        frame->atlasInfo[0] = static_cast<float>(atlasCellPx > 0 ? atlasCellPx : 11);
+        frame->atlasInfo[1] = atlasTexWidth;
+        frame->atlasInfo[2] = atlasTexHeight;
+        frame->atlasInfo[3] = 0.0f;
         context->Unmap(frameBuffer, 0);
     }
 
@@ -779,7 +964,7 @@ bool Renderer::RenderOffscreenShot(UINT shotWidth, UINT shotHeight, float elapse
     UINT savedHeight = height;
     width = shotWidth;
     height = shotHeight;
-    lastGlyphUpdateTime = -1.0f;
+    lastFrameTime = -1.0f;
     UpdateGlyphIndexTexture(elapsedSeconds);
     width = savedWidth;
     height = savedHeight;
@@ -1024,6 +1209,7 @@ struct Options
     int windowHeight = 720;
     std::wstring shotPath;
     double shotTime = 8.0;
+    double startPhase = -1.0;
 };
 
 static bool ParseHwnd(const wchar_t* text, HWND& output)
@@ -1086,6 +1272,11 @@ static Options ParseOptions()
         else if (arg.rfind(L"--shottime=", 0) == 0)
         {
             options.shotTime = wcstod(arg.c_str() + 11, nullptr);
+        }
+        else if (arg.rfind(L"--startphase=", 0) == 0)
+        {
+            options.startPhase = wcstod(arg.c_str() + 13, nullptr);
+            g_startPhase = options.startPhase;
         }
         else if (arg.rfind(L"--size=", 0) == 0)
         {
@@ -1261,6 +1452,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     if (state.forcedScale > 0.0f)
     {
         state.renderer.renderScale = state.forcedScale > 1.0f ? 1.0f : state.forcedScale;
+        state.renderer.backingScale = state.renderer.renderScale * state.renderer.dpiScale;
         RECT clientRect = {};
         GetClientRect(hwnd, &clientRect);
         state.renderer.Resize(static_cast<UINT>(clientRect.right - clientRect.left), static_cast<UINT>(clientRect.bottom - clientRect.top));
