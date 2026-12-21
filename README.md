@@ -131,8 +131,10 @@ text (`fillText`), not sprites. Each cell of an 11 px grid is assigned one of
 16 glyphs by evaluating four radial sine waves around the screen center:
 
 ```
-wave = sin(dist/cycles - phase)   for cycles = 120, 130, 170, 280 px
-phase = (t mod 60) x 10           — the animation clock, in radians-ish units
+v = sin((r - p) * .01) + sin((r - 10p) * .01 + pi/3)
+  + sin((r - 3p) * .005 + 2pi/3) + sin((r - 4p) * .01 + pi/2)
+glyph = charset[ floor( pow((v/4 + 1)/2, 0.9) * 16 ) ]
+r = distance from screen center, p = (t mod 60) x 10
 ```
 
 Reverse-engineering the minified source revealed the phase is **not** the raw
