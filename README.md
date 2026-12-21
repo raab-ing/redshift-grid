@@ -69,10 +69,9 @@ exit the window; close it normally.
 
 ### Embedded preview mode (`/p`)
 
-The Windows Screen Saver Settings dialog embeds the saver into its little
-monitor preview by launching it with `/p <hwnd>`. Here the saver is embedded
-into a test host window the same way — this is the exact code path the real
-dialog uses:
+The real Windows Screen Saver Settings dialog, with RedshiftGrid selected
+and rendering live in the little CRT monitor — the dialog embeds the saver by
+launching it with `/p <hwnd>`:
 
 ![embedded preview](docs/screenshots/preview.jpg)
 

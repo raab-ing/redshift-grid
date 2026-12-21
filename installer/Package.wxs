@@ -1,7 +1,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Redshift Grid Screen Saver"
            Manufacturer="Raab"
-           Version="1.0.0"
+           Version="1.1.1"
            UpgradeCode="753a8cb6-e033-48a1-829a-b46334698a49"
            Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Redshift Grid is already installed." />
